@@ -104,8 +104,9 @@ treats it as a temporary environment.
 ## Verification
 
 ```powershell
-node --test                                                   # 90 offline tests
+node --test                                                   # 101 offline tests
 node tools/gen-preset.mjs <path/to/standard.patch.yml>        # re-generate the preset rows
+node tools/verify-assembly.mjs                                # scope attribution on the real kernel (7 checks)
 dsh --profile codemode-verify --patch fixtures/verify-codemode.patch.yml --dump-config
 ```
 
@@ -127,31 +128,50 @@ runs one real assembly plus real `execute()` calls. It asserts that preset tools
 stay in the request, that global and agent-layer tools are masked, that the guard
 denies model-direct calls to them, that the discovery listing agrees with the
 request masking, and that a schema nobody attributes stays native. Because it
-imports DSH's own packages, it must run beside the packages of the build under
-test:
+imports DSH's own packages, it needs them resolvable: this checkout's
+`node_modules` already has them (they are the `dsh-tool-executor-native` peer
+dependencies), so it runs in place:
 
 ```powershell
-# e.g. placed under <app>/resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-tools/
+node tools/verify-assembly.mjs                  # defaults to this checkout's lib/index.js
+```
+
+Against another build, place it beside that build's packages instead:
+
+```powershell
+# e.g. under <app>/resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-tools/
 <app>/resources/runtime/bin/node verify-assembly.mjs <this-checkout>/lib/index.js
 ```
 
-Re-run it after touching `lib/scope.js` or `lib/rules.js`, and after a DSH upgrade.
+Re-run it after touching `lib/scope.js`, `lib/executor.js`, or `lib/rules.js`, and
+after a DSH upgrade.
 
-**Verifying the kernel layer on 0.2.1-alpha.5.** The desktop feed is still pinned to
-0.2.0-rc.2 (`https://download.deepseek.com/dsh-desk/feeds/win-x64/nightly.yml` lists
-only rc.2 assets), so alpha.5 comes from npm core packages instead:
+**Verified on 0.2.2-rc.5.** The `0.3.x` baseline is `0.2.2-rc.5`; the `0.2.x` line
+is `0.2.1-alpha.5`. Kernel-layer verification needs only this package's own
+dependencies (`cordis` and `dsh-tools` arrive as npm-resolved peers):
 
 ```powershell
-npm install @deepseek-ai/dsh-tools@0.2.1-alpha.5 @deepseek-ai/dsh-system-prompt@0.2.1-alpha.5 @deepseek-ai/dsh-scope@0.2.1-alpha.5
-# npm resolves the cordis peer (alpha.5's dsh-tools wants ~4.0.5-alpha.2; 4.0.5 is installed)
+# 0.3.x line (main)
+npm install
 ```
 
-Then copy `tools/verify-assembly.mjs` next to `node_modules/@deepseek-ai/dsh-tools/`
-and run it. Measured 2026-10: all seven checks pass, and `ctx.tools.get(name, scope)`,
-the assembly's `context.scope`, and `dsh-scope`'s `Symbol("dsh.scope")` are unchanged.
-`run_code` is still reserved (registration throws), while **`mode` now accepts only
-`native`/`ptc`** — exactly why the 0.2.x line carries its own `code_run` transport,
-while the `0.1.x` line's rc.2 still accepts `both`.
+Measured 2026-12 on `0.2.2-rc.5`: `ctx.tools.setExecutor()` is still the only seam
+that decides the request's tool list. The `ToolExecutor` contract (`sections`,
+`describe(tools)`, `execute(batch input)`) and `dsh-tool-executor-native` are
+**byte-identical** to `0.2.2-alpha.3` — rc.1 through rc.5 only added optional
+structures such as `ToolContextUnavailableError` and `ToolGuardDenial` — and
+`systemPrompt.getSectionOrder('TOOLS_SDK')`, the batch `tools.execute()` shape,
+`dsh-scope`'s `Symbol("dsh.scope")`, the reserved `run_code` name, and
+`ptcRuntime`'s `programFormat` / `timeout` are unchanged.
+
+Two further probes cover the whole path on the real kernel (also run in place):
+
+```powershell
+node tools/verify-e2e.mjs        # 20 checks: masking, section, denial, code_run sub-calls, discovery
+node tools/verify-isolation.mjs  #  8 checks: a sibling standard preset in the same process is untouched
+```
+
+Both were measured `20/20` and `8/8` on `0.2.2-rc.5`.
 
 ## Baseline and upgrades
 
@@ -165,10 +185,31 @@ node tools/gen-preset.mjs node_modules/@deepseek-ai/dsh-web-app/presets/standard
 
 The generator prefers the **`standard.patch.yml` shipped with a release**, because
 it tracks that release exactly; since `0.2.x` the desktop profile is composed by
-the Electron application and its on-disk `cordis.yml` stays an empty root.
+the Electron application and its on-disk `cordis.yml` stays an empty root. The
+sliced rows are copied verbatim (`!!js` expressions and new config keys included)
+with two exceptions:
 
-Baseline: DSH `0.2.1-alpha.5`, source
-`@deepseek-ai/dsh-web-app/presets/standard.patch.yml`.
+- `EXTRA_ROWS` is hardcoded, and since `0.2.2` it **no longer** contains the
+  `tool-presentation` row — see the table below;
+- `skill-filesystem.customSkillDirs` is rewritten into a **portable** equivalent.
+  The shipped value resolves `@deepseek-ai/dsh-agent-preset` (the package holding
+  `dsh-doc`) with `createRequire(baseUrl)`, and `baseUrl` is the **file declaring
+  the row**: that resolves inside the `dsh-web-app` package but never from an
+  installed bundle, whose patch is anchored in
+  `$DSH_HOME/profiles/<profile>/node_modules/<bundle>` and whose `node_modules`
+  chain therefore never holds DSH's own packages (those ship with the
+  application). Copied verbatim, the expression throws while the row's config is
+  interpolated, and a row whose config throws fails **the whole preset
+  activation**. The rewritten expression tries the bundle's own resolution first,
+  then Electron's `process.resourcesPath`, then `$DSH_INSTALL_DIR`, and returns
+  an empty list when none of them applies — the preset then simply does not list
+  `dsh-doc`, instead of failing the row. `test/patch.test.js` pins both
+  directions.
+
+Baseline: DSH `0.2.2-rc.5`, source
+`@deepseek-ai/dsh-web-app/presets/standard.patch.yml`. Relative to
+`0.2.2-alpha.3` that release adds the `tool-office` row, `interrupt: false` on
+`tool-subagent-control`, and the `customSkillDirs` value above.
 
 `engines.dsh` in `package.json` makes DSH report a readable diagnostic at
 **install/startup** instead of waiting for the preset mount to fail.

@@ -3,14 +3,13 @@
 #
 #   dsh --profile codemode-verify-hl --patch fixtures/verify-host-codemode.patch.yml "…"
 #
-# Three things differ from verify-host-mask.patch.yml:
-#   - `tools` is switched to `mode: native` at the host level, so the session
-#     keeps every native tool schema (the same presentation the codemode preset
-#     selects through @deepseek-ai/dsh-agent-tool-presentation). DSH 0.2.1
-#     removed `mode: both`, so the `run_code` transport that used to come with
-#     it is supplied by this package instead, as `code_run`;
+# Two things differ from verify-host-mask.patch.yml:
 #   - the plugin is mounted at the host level, so it registers the discovery
-#     tools, the transport and the guard for this session;
+#     tools, the transport, and its own `ToolExecutor` for this session. Since
+#     0.2.2 the registry asks the selected executor for the model-facing
+#     schemas, so mounting this package IS the presentation change: no `tools`
+#     row override is needed any more, and `mode: native` is rejected by the
+#     registry (`z.never()` after 0.2.2 removed presentation modes);
 #   - the fixture MCP server publishes `mcp__fake__*` to every session, which the
 #     plugin must strip from the request while keeping it callable from `code_run`.
 - insert:
@@ -26,8 +25,3 @@
           - 'C:\Users\MuWinds\Documents\Coding Project\github\dsh-codemode\fixtures\fake-mcp-server.mjs'
         toolCallTimeoutMs: 20000
         failOnStartupError: false
-
-- id: tools
-  name: '@deepseek-ai/dsh-tools'
-  config:
-    mode: native

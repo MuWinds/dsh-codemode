@@ -38,7 +38,7 @@ their native presentation there.
 
 | Plugin line | Target DSH | Program entry |
 |---|---|---|
-| `0.3.x` (`main`) | **0.2.2-alpha.3 and later** | this package's `code_run` transport **plus its own `ToolExecutor`** — the only seam that still masks |
+| `0.3.x` (`main`) | **0.2.2-rc.5 and later** | this package's `code_run` transport **plus its own `ToolExecutor`** — the only seam that still masks |
 | `0.2.x` (branch `0.2.x`) | **the whole 0.2.1 line** (`>=0.2.1-alpha.5 <0.2.2-0`) | this package's `code_run` transport; masking rides the preset row `mode: native` plus the `system-prompt/assemble` waterfall |
 | `0.1.x` (branch `0.1.x`) | 0.2.0-rc.2, which still has `mode: both` | the built-in `run_code` that `both` adds; this package registers no transport |
 

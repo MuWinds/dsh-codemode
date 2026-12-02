@@ -11,8 +11,11 @@
  * attribution is the one thing the fakes cannot prove.
  *
  * It must be executed from a directory from which DSH's own packages resolve,
- * since it imports `@deepseek-ai/*` directly. The practical recipe: copy it next
- * to the packages of the DSH build under test, e.g. into
+ * since it imports `@deepseek-ai/*` directly. Inside this checkout that is
+ * `node tools/verify-assembly.mjs`: this package's dependency on
+ * `@deepseek-ai/dsh-tool-executor-native` pulls `@deepseek-ai/dsh-tools` and
+ * `@deepseek-ai/cordis` in as peer dependencies. Against another build, copy it
+ * next to that build's packages, e.g. into
  *   <app>/resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-tools/
  * and run:
  *   <app>/resources/runtime/bin/node verify-assembly.mjs <this-checkout>/lib/index.js
@@ -22,14 +25,16 @@
 
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Context } from '@deepseek-ai/cordis';
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools';
 
-const PLUGIN = resolve(process.argv[2] ?? new URL('../lib/index.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+import { markNested } from '../lib/executor.js';
+
+const PLUGIN = resolve(process.argv[2] ?? fileURLToPath(new URL('../lib/index.js', import.meta.url)));
 if (!existsSync(PLUGIN)) {
   console.error(`verify-assembly: no plugin entry at ${PLUGIN}`);
   process.exit(2);
@@ -70,7 +75,7 @@ function registerIn(ctx, names) {
 
 const root = new Context();
 root.plugin(SystemPrompt, {});
-await root.plugin(ToolRuntime, { mode: 'native' });
+await root.plugin(ToolRuntime, {});
 const tools = root.get('tools', false);
 const systemPrompt = root.get('systemPrompt', false);
 
@@ -113,14 +118,17 @@ check(
 check('the MCP server is reported as its own namespace', section.includes('`fake` (MCP server) — 1 tool(s)'), true);
 check('out-of-preset plugins are reported as the plugin bucket', section.includes('`plugin` (contributed by plugins outside this preset) — 4 tool(s)'), true);
 
-const call = (name, extra = {}) => tools.execute({
-  name,
-  callId: `verify-${name}`,
-  arguments: {},
-  agent: agentKey,
-  signal: new AbortController().signal,
-  ...extra,
-});
+const call = async (name, args, { nested = false } = {}) => {
+  const signal = new AbortController().signal;
+  const outcome = await tools.execute({
+    calls: [{ id: `verify-${name}`, name, arguments: JSON.stringify(args ?? {}) }],
+    agent: agentKey,
+    // `nested` reproduces what the transport does for a program sub-call: the
+    // registry's batch input has no `parent`, so the marker rides the signal.
+    signal: nested ? markNested(signal) : signal,
+  });
+  return outcome.results[0].result;
+};
 const maskedGlobal = await call('mcp_probe');
 const maskedAgent = await call('spawn_teammate');
 const owned = await call('pwsh');
@@ -128,7 +136,7 @@ check('a model-direct call to a global-layer tool is denied', maskedGlobal.isErr
 check('a model-direct call to an agent-layer tool is denied', maskedAgent.isError, true);
 check('a model-direct call to a preset-owned tool runs', owned.isError, false);
 
-const listing = (await call('code_tools_list', { parent: { token: 'code_run' } })).value;
+const listing = (await call('code_tools_list', {}, { nested: true })).value;
 check('the listing agrees with the request masking', [
   listing.tools.find((row) => row.name === 'spawn_teammate')?.hidden,
   listing.tools.find((row) => row.name === 'pwsh')?.hidden,

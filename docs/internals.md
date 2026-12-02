@@ -107,8 +107,9 @@ executor 必须能真正执行工具，而 profile 插件解析不到宿主的�
 ## 验证
 
 ```powershell
-node --test                                                   # 90 个离线测试
+node --test                                                   # 101 个离线测试
 node tools/gen-preset.mjs <path/to/standard.patch.yml>        # 重新生成预设行
+node tools/verify-assembly.mjs                                # 真实内核上的作用域装配（7 项）
 dsh --profile codemode-verify --patch fixtures/verify-codemode.patch.yml --dump-config
 ```
 
@@ -127,7 +128,14 @@ dsh --profile codemode-verify-hl --patch fixtures/verify-host-codemode.patch.yml
 `dsh-tools`、`dsh-scope` 当库加载，按同样方式造出全局层 / 预设层 / agent 层，再 `import` 本包的
 `apply()` 跑一次真实装配与真实 `execute()`，断言「预设工具留在请求里」「全局层与 agent 层工具被
 遮蔽」「模型直呼被拒绝」「发现工具的分类与请求遮蔽一致」「无人归属的 schema 保持原生」。
-它需要 DSH 自己的包可解析，因此要放到被测 DSH 构建的包目录旁运行：
+它需要 DSH 自己的包可解析。检出目录的 `node_modules` 已有这些包（`dsh-tool-executor-native`
+的 peer 依赖），因此直接在检出里跑：
+
+```powershell
+node tools/verify-assembly.mjs                  # 默认用本检出的 lib/index.js
+```
+
+对别的构建验证时，把它放到该构建的包目录旁再运行：
 
 ```powershell
 # 例如放到 <app>/resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-tools/ 下
@@ -136,36 +144,34 @@ dsh --profile codemode-verify-hl --patch fixtures/verify-host-codemode.patch.yml
 
 改动 `lib/scope.js`、`lib/executor.js`、`lib/rules.js` 或 DSH 升级后应重跑。
 
-**在 0.2.2-alpha.3 上验证。** `0.3.x` 线的基线是 `0.2.2-alpha.3`，`0.2.x` 线是
-`0.2.1-alpha.5`。内核层验证在独立目录装对应版本的包（`cordis` 作为 peer 由 npm 解析）：
+**在 0.2.2-rc.5 上验证。** `0.3.x` 线的基线是 `0.2.2-rc.5`，`0.2.x` 线是
+`0.2.1-alpha.5`。内核层验证只需装本包的依赖（`cordis` 与 `dsh-tools` 作为 peer 由 npm 解析）：
 
 ```powershell
 # 0.3.x 线（main）
-npm install @deepseek-ai/cordis@~4.0.6-alpha.2 @deepseek-ai/dsh-tools@0.2.2-alpha.3 `
-  @deepseek-ai/dsh-system-prompt@0.2.2-alpha.3 @deepseek-ai/dsh-scope@0.2.2-alpha.3 `
-  @deepseek-ai/dsh-tool-executor-native@0.2.2-alpha.3
+npm install
 
-# 0.2.x 线
+# 0.2.x 线：在独立目录装该线的包
 npm install @deepseek-ai/dsh-tools@0.2.1-alpha.5 @deepseek-ai/dsh-system-prompt@0.2.1-alpha.5 `
   @deepseek-ai/dsh-scope@0.2.1-alpha.5
 ```
 
-2026-11 实测（`0.2.2-alpha.3`）：`ctx.tools.setExecutor()` 是唯一还能决定请求工具列表的接缝；
-`system-prompt/assemble` 瀑布不再把 `tools` 交给监听器（构造 `{sections,contexts,variables}`，
-瀑布后才由 provider 结果接回）；`tools.execute()` 改为批量入参；`tools.executionMode()` 已移除；
-`@deepseek-ai/dsh-agent-tool-presentation` 已废弃且不再随 `dsh-web-app`/`dsh-base` 发布；
-`dsh-scope` 的 `Symbol("dsh.scope")` 与 `run_code` 保留名语义未变；`ptcRuntime` 的
-`programFormat` / `timeout` / `sandboxMode` / `executionInstructions` / `language` 未变。
+2026-12 实测（`0.2.2-rc.5`）：`ctx.tools.setExecutor()` 仍是唯一还能决定请求工具列表的接缝；
+`ToolExecutor` 契约（`sections` / `describe(tools)` / `execute(批量入参)`）与
+`dsh-tool-executor-native` 自 `0.2.2-alpha.3` 起**逐字未变**（rc.1–rc.5 只新增
+`ToolContextUnavailableError`、`ToolGuardDenial` 等可选结构）；`system-prompt` 的
+`getSectionOrder('TOOLS_SDK')` 仍未变；`tools.execute()` 的批量入参与返回结构、
+`dsh-scope` 的 `Symbol("dsh.scope")`、`run_code` 保留名语义、
+`ptcRuntime` 的 `programFormat` / `timeout` 亦未变。
 
-端到端另有两个探针，覆盖真实内核上的完整链路。它们同样要在能解析 DSH 包的目录里运行
-（把 `tools/verify-e2e.mjs`、`tools/verify-isolation.mjs` 复制到该目录即可）：
+端到端另有两个探针，覆盖真实内核上的完整链路（同样在检出里直接运行）：
 
 ```powershell
-node verify-e2e.mjs        # 20 项：遮蔽、段落、拒绝、code_run 子调用、discovery 可达
-node verify-isolation.mjs  #  8 项：同进程内 standard 预设完全不受影响
+node tools/verify-e2e.mjs        # 20 项：遮蔽、段落、拒绝、code_run 子调用、discovery 可达
+node tools/verify-isolation.mjs  #  8 项：同进程内 standard 预设完全不受影响
 ```
 
-两者都在 `0.2.2-alpha.3` 上实测 `20/20` 与 `8/8` 全 PASS。
+两者都在 `0.2.2-rc.5` 上实测 `20/20` 与 `8/8` 全 PASS。
 
 ## 基线与升级
 
@@ -178,10 +184,21 @@ node tools/gen-preset.mjs node_modules/@deepseek-ai/dsh-web-app/presets/standard
 
 生成器优先接受**随版本发布的 `standard.patch.yml`**，因为它精确对应一个发行版；自 `0.2.x`
 起桌面 profile 由 Electron 应用合成，磁盘上的 `cordis.yml` 只是一个空根。生成器逐行原样复制
-（`!!js` 表达式与新 config 键都会保留），但 `EXTRA_ROWS` 是硬编码的——`0.2.2` 起其中**不再**
-包含 `tool-presentation` 行，原因见下。
+（`!!js` 表达式与新 config 键都会保留），但有两处例外：
 
-基线：DSH `0.2.2-alpha.3`，来源 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`。
+- `EXTRA_ROWS` 是硬编码的——`0.2.2` 起其中**不再**包含 `tool-presentation` 行，原因见下；
+- `skill-filesystem` 的 `customSkillDirs` 被改写成**可移植**的等价表达式。发行版原文用
+  `createRequire(baseUrl)` 解析 `@deepseek-ai/dsh-agent-preset`（`dsh-doc` 技能所在），而
+  `baseUrl` 是**声明该行的文件**：在 `dsh-web-app` 包内成立，在已安装的 bundle 里不成立——
+  bundle 的补丁锚在 `$DSH_HOME/profiles/<profile>/node_modules/<bundle>`，其 `node_modules`
+  链里永远没有 DSH 自己的包（那些随应用安装）。原样复制会让该行 config 求值时抛错，而
+  config 抛错等于**整个预设激活失败**。改写后的表达式先试 bundle 自身解析，再退回
+  Electron 的 `process.resourcesPath` 与 `$DSH_INSTALL_DIR`；都找不到时返回空列表（该预设
+  只是不列出 `dsh-doc`），绝不会让行失败。`test/patch.test.js` 从两侧钉住这个契约。
+
+基线：DSH `0.2.2-rc.5`，来源 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`
+（`0.2.2-rc.5` 相对 `0.2.2-alpha.3` 新增 `tool-office` 行、`tool-subagent-control` 的
+`interrupt: false`，以及上面那个 `customSkillDirs`）。
 
 `package.json` 的 `engines.dsh` 会在版本不匹配时让 DSH 在**安装/启动阶段**报出可读诊断，
 而不是等到预设挂载失败。
